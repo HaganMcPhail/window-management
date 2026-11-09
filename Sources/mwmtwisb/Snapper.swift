@@ -26,6 +26,7 @@ final class Snapper {
         hotKeys.register(kVK_ANSI_T, modifiers: shifted) { [weak self] in self?.pullOutFocused() }
         hotKeys.register(kVK_ANSI_LeftBracket, modifiers: snap) { [weak self] in self?.groups.cycleFocusedGroup(by: -1) }
         hotKeys.register(kVK_ANSI_RightBracket, modifiers: snap) { [weak self] in self?.groups.cycleFocusedGroup(by: 1) }
+        hotKeys.register(kVK_Tab, modifiers: shifted) { [weak self] in self?.groups.cycleFocusedGroup(by: 1) }
     }
 
     /// Shortcuts another app (often Rectangle) already owns.

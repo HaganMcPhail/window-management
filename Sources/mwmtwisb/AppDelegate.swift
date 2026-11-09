@@ -84,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ActionItem("Pull Out of Tab Group", key: "t", modifiers: [.control, .option, .shift]) { s.pullOutFocused() })
         menu.addItem(ActionItem("Previous Tab", key: "[") { s.groups.cycleFocusedGroup(by: -1) })
         menu.addItem(ActionItem("Next Tab", key: "]") { s.groups.cycleFocusedGroup(by: 1) })
+        menu.addItem(ActionItem("Next Tab", key: "\t", modifiers: [.control, .option, .shift]) { s.groups.cycleFocusedGroup(by: 1) })
         menu.addItem(.separator())
         menu.addItem(ActionItem("Quit mwmtwisb", key: "q", modifiers: .command) { NSApp.terminate(nil) })
     }
