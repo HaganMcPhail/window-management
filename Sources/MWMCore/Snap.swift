@@ -6,17 +6,20 @@ public enum SnapCommand: Equatable, Sendable {
 }
 
 public enum SnapPosition: Equatable, Sendable {
-    case leftHalf, leftThird, rightHalf, rightThird, topHalf, bottomHalf, fill
+    case leftHalf, leftThird, leftTwoThirds, rightHalf, rightThird, rightTwoThirds, topHalf, bottomHalf, fill
 
     public func rect(in area: CGRect) -> CGRect {
         let halfWidth = (area.width / 2).rounded()
         let halfHeight = (area.height / 2).rounded()
         let third = (area.width / 3).rounded()
+        let twoThirds = (area.width * 2 / 3).rounded()
         switch self {
         case .leftHalf: return CGRect(x: area.minX, y: area.minY, width: halfWidth, height: area.height)
         case .rightHalf: return CGRect(x: area.maxX - halfWidth, y: area.minY, width: halfWidth, height: area.height)
         case .leftThird: return CGRect(x: area.minX, y: area.minY, width: third, height: area.height)
         case .rightThird: return CGRect(x: area.maxX - third, y: area.minY, width: third, height: area.height)
+        case .leftTwoThirds: return CGRect(x: area.minX, y: area.minY, width: twoThirds, height: area.height)
+        case .rightTwoThirds: return CGRect(x: area.maxX - twoThirds, y: area.minY, width: twoThirds, height: area.height)
         case .topHalf: return CGRect(x: area.minX, y: area.minY, width: area.width, height: halfHeight)
         case .bottomHalf: return CGRect(x: area.minX, y: area.maxY - halfHeight, width: area.width, height: halfHeight)
         case .fill: return area
@@ -26,7 +29,8 @@ public enum SnapPosition: Equatable, Sendable {
 
 public enum Snap {
     /// Where a command puts the window. Pressing left/right again while the
-    /// window still sits where the previous press put it steps half -> third -> half.
+    /// window still sits where the previous press put it steps
+    /// half -> third -> two-thirds -> half.
     /// `previous` is the position the last press on this window produced.
     public static func position(
         for command: SnapCommand,
@@ -40,8 +44,14 @@ public enum Snap {
             return approximatelyEqual(frame, position.rect(in: area))
         }
         switch command {
-        case .left: return isAt(.leftHalf) ? .leftThird : .leftHalf
-        case .right: return isAt(.rightHalf) ? .rightThird : .rightHalf
+        case .left:
+            if isAt(.leftHalf) { return .leftThird }
+            if isAt(.leftThird) { return .leftTwoThirds }
+            return .leftHalf
+        case .right:
+            if isAt(.rightHalf) { return .rightThird }
+            if isAt(.rightThird) { return .rightTwoThirds }
+            return .rightHalf
         case .top: return .topHalf
         case .bottom: return .bottomHalf
         case .fill: return .fill

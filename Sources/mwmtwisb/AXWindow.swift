@@ -31,9 +31,45 @@ struct AXWindow {
         guard let element: AXUIElement = AXUIElementCreateApplication(pid).value(kAXFocusedWindowAttribute) else {
             return nil
         }
+        return AXWindow(element: element, pid: pid)
+    }
+
+    static func find(_ id: CGWindowID, pid: pid_t) -> AXWindow? {
+        let elements: [AXUIElement] = AXUIElementCreateApplication(pid).value(kAXWindowsAttribute) ?? []
+        return elements.lazy.compactMap { AXWindow(element: $0, pid: pid) }.first { $0.id == id }
+    }
+
+    init?(element: AXUIElement, pid: pid_t) {
         var id: CGWindowID = 0
-        guard _AXUIElementGetWindow(element, &id) == .success else { return nil }
-        return AXWindow(element: element, id: id, pid: pid)
+        guard _AXUIElementGetWindow(element, &id) == .success, id != 0 else { return nil }
+        self.element = element
+        self.id = id
+        self.pid = pid
+    }
+
+    var app: NSRunningApplication? { NSRunningApplication(processIdentifier: pid) }
+    var appName: String { app?.localizedName ?? "Window" }
+
+    var title: String {
+        let title: String = element.value(kAXTitleAttribute) ?? ""
+        return title.isEmpty ? appName : title
+    }
+
+    func raise() {
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    }
+
+    func focus() {
+        app?.activate()
+        element.set(kAXMainAttribute, kCFBooleanTrue)
+        raise()
+    }
+
+    func setPosition(_ point: CGPoint) {
+        var point = point
+        if let value = AXValueCreate(.cgPoint, &point) {
+            element.set(kAXPositionAttribute, value)
+        }
     }
 
     var frame: CGRect? {
@@ -64,6 +100,34 @@ struct AXWindow {
     }
 }
 
+struct ScreenWindow {
+    let id: CGWindowID
+    let pid: pid_t
+    let frame: CGRect
+}
+
+enum WindowServer {
+    /// Normal-layer windows of other apps currently on screen, front to back.
+    static func visibleWindows() -> [ScreenWindow] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return [] }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return list.compactMap { info in
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
+                  let number = info[kCGWindowNumber as String] as? CGWindowID,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= 80, bounds.height >= 60 else { return nil }
+            return ScreenWindow(id: number, pid: pid, frame: bounds)
+        }
+    }
+
+    static func topWindow(at point: CGPoint) -> ScreenWindow? {
+        visibleWindows().first { $0.frame.contains(point) }
+    }
+}
+
 struct Display {
     /// Whole display, AX coordinates.
     let frame: CGRect
@@ -72,10 +136,18 @@ struct Display {
 }
 
 enum ScreenGeometry {
+    static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+
     /// AppKit uses a bottom-left origin on the primary screen; AX uses top-left.
-    private static func toAX(_ rect: CGRect) -> CGRect {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
+    /// The flip is its own inverse, so this converts both ways.
+    static func toAX(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    static func toAppKit(_ rect: CGRect) -> CGRect { toAX(rect) }
+
+    static func toAX(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x, y: primaryHeight - point.y)
     }
 
     static func currentDisplays() -> [Display] {

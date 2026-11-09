@@ -5,23 +5,33 @@ import Carbon.HIToolbox
 @MainActor
 final class HotKeys {
     private var actions: [UInt32: () -> Void] = [:]
-    private var refs: [EventHotKeyRef] = []
+    private var refs: [UInt32: EventHotKeyRef] = [:]
     private var nextID: UInt32 = 1
     private var installed = false
     private(set) var failures = 0
 
-    func register(_ keyCode: Int, modifiers: UInt32, action: @escaping () -> Void) {
+    /// Returns a token for `unregister`, or nil if another app owns the shortcut.
+    @discardableResult
+    func register(_ keyCode: Int, modifiers: UInt32, countFailure: Bool = true, action: @escaping () -> Void) -> UInt32? {
         installIfNeeded()
         let id = nextID
         nextID += 1
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: OSType(0x4D574D54), id: id) // "MWMT"
-        if RegisterEventHotKey(UInt32(keyCode), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
-            refs.append(ref)
-            actions[id] = action
-        } else {
-            failures += 1
+        guard RegisterEventHotKey(UInt32(keyCode), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr, let ref else {
+            if countFailure { failures += 1 }
+            return nil
         }
+        refs[id] = ref
+        actions[id] = action
+        return id
+    }
+
+    func unregister(_ id: UInt32) {
+        if let ref = refs.removeValue(forKey: id) {
+            UnregisterEventHotKey(ref)
+        }
+        actions[id] = nil
     }
 
     fileprivate func fire(_ id: UInt32) {

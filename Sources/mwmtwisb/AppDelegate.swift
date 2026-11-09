@@ -20,7 +20,9 @@ private final class ActionItem: NSMenuItem {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let snapper = Snapper()
+    private lazy var dragWatcher = DragWatcher(groups: snapper.groups)
     private var statusItem: NSStatusItem?
+    private var permissionTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -31,8 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
 
         snapper.registerHotKeys()
-        if !AXIsProcessTrusted() {
+        if AXIsProcessTrusted() {
+            dragWatcher.start()
+        } else {
             promptForAccessibility()
+            // The drag watcher's event tap needs the permission to exist first.
+            permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard AXIsProcessTrusted() else { return }
+                    timer.invalidate()
+                    self?.dragWatcher.start()
+                }
+            }
         }
     }
 
@@ -55,8 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // Menu clicks act on the window that was focused before the menu opened.
-        menu.addItem(ActionItem("Left Half (again: Left Third)", key: arrow(NSLeftArrowFunctionKey)) { s.snap(.left) })
-        menu.addItem(ActionItem("Right Half (again: Right Third)", key: arrow(NSRightArrowFunctionKey)) { s.snap(.right) })
+        menu.addItem(ActionItem("Left Half (again: ⅓, then ⅔)", key: arrow(NSLeftArrowFunctionKey)) { s.snap(.left) })
+        menu.addItem(ActionItem("Right Half (again: ⅓, then ⅔)", key: arrow(NSRightArrowFunctionKey)) { s.snap(.right) })
         menu.addItem(ActionItem("Top Half", key: arrow(NSUpArrowFunctionKey)) { s.snap(.top) })
         menu.addItem(ActionItem("Bottom Half", key: arrow(NSDownArrowFunctionKey)) { s.snap(.bottom) })
         menu.addItem(ActionItem("Fill Screen", key: "f") { s.snap(.fill) })
@@ -67,6 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ActionItem("Move to Monitor on Right", key: arrow(NSRightArrowFunctionKey), modifiers: [.control, .option, .command]) {
             s.moveToDisplay(.right)
         })
+        menu.addItem(.separator())
+        menu.addItem(ActionItem("Tab With…", key: "t") { s.picker.begin() })
+        menu.addItem(ActionItem("Pull Out of Tab Group", key: "t", modifiers: [.control, .option, .shift]) { s.pullOutFocused() })
+        menu.addItem(ActionItem("Previous Tab", key: "[") { s.groups.cycleFocusedGroup(by: -1) })
+        menu.addItem(ActionItem("Next Tab", key: "]") { s.groups.cycleFocusedGroup(by: 1) })
         menu.addItem(.separator())
         menu.addItem(ActionItem("Quit mwmtwisb", key: "q", modifiers: .command) { NSApp.terminate(nil) })
     }

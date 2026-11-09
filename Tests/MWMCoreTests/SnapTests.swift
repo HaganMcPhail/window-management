@@ -27,16 +27,23 @@ private let screens = [builtIn, portrait, wide]
         #expect(SnapPosition.fill.rect(in: area) == area)
     }
 
-    @Test func secondPressGoesToThirdThenBackToHalf() {
+    @Test func repeatedPressesCycleHalfThirdTwoThirds() {
         let half = SnapPosition.leftHalf.rect(in: area)
         #expect(Snap.position(for: .left, current: half, in: area) == .leftThird)
         let third = SnapPosition.leftThird.rect(in: area)
         #expect(third == CGRect(x: 0, y: 33, width: 504, height: 949))
-        #expect(Snap.position(for: .left, current: third, in: area) == .leftHalf)
+        #expect(Snap.position(for: .left, current: third, in: area) == .leftTwoThirds)
+        let twoThirds = SnapPosition.leftTwoThirds.rect(in: area)
+        #expect(twoThirds == CGRect(x: 0, y: 33, width: 1008, height: 949))
+        #expect(Snap.position(for: .left, current: twoThirds, in: area) == .leftHalf)
 
         let rightHalf = SnapPosition.rightHalf.rect(in: area)
         #expect(Snap.position(for: .right, current: rightHalf, in: area) == .rightThird)
         #expect(SnapPosition.rightThird.rect(in: area) == CGRect(x: 1008, y: 33, width: 504, height: 949))
+        let rightThird = SnapPosition.rightThird.rect(in: area)
+        #expect(Snap.position(for: .right, current: rightThird, in: area) == .rightTwoThirds)
+        #expect(SnapPosition.rightTwoThirds.rect(in: area) == CGRect(x: 504, y: 33, width: 1008, height: 949))
+        #expect(Snap.position(for: .right, current: SnapPosition.rightTwoThirds.rect(in: area), in: area) == .rightHalf)
     }
 
     @Test func repeatWorksForWindowsThatResizeInSteps() {
