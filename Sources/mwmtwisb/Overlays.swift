@@ -38,8 +38,19 @@ final class TabBarView: NSView {
     var onSelect: ((CGWindowID) -> Void)?
     var onPullOut: ((CGWindowID) -> Void)?
     var onDoubleClick: (() -> Void)?
+    /// Cursor positions in AX coordinates while the whole bar is dragged.
+    var onDragMoved: ((CGPoint) -> Void)?
+    var onDragEnded: ((CGPoint) -> Void)?
 
     private let closeWidth: CGFloat = 18
+    private var pressLocation: CGPoint?
+    private var pressPoint: CGPoint = .zero
+    private var panelOriginAtPress: CGPoint = .zero
+    private var dragging = false
+
+    private static func axPoint(_ screenPoint: CGPoint) -> CGPoint {
+        CGPoint(x: screenPoint.x, y: ScreenGeometry.primaryHeight - screenPoint.y)
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -80,14 +91,42 @@ final class TabBarView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
+        pressLocation = nil
         if event.clickCount == 2 {
             onDoubleClick?()
             return
         }
-        guard let index = tabs.indices.first(where: { tabRect($0).contains(point) }) else { return }
+        pressLocation = NSEvent.mouseLocation
+        pressPoint = convert(event.locationInWindow, from: nil)
+        panelOriginAtPress = window?.frame.origin ?? .zero
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressLocation else { return }
+        let now = NSEvent.mouseLocation
+        if !dragging, hypot(now.x - pressLocation.x, now.y - pressLocation.y) > 4 {
+            dragging = true
+        }
+        guard dragging else { return }
+        window?.setFrameOrigin(CGPoint(
+            x: panelOriginAtPress.x + now.x - pressLocation.x,
+            y: panelOriginAtPress.y + now.y - pressLocation.y
+        ))
+        onDragMoved?(Self.axPoint(now))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pressLocation != nil else { return }
+        pressLocation = nil
+        if dragging {
+            dragging = false
+            onDragEnded?(Self.axPoint(NSEvent.mouseLocation))
+            return
+        }
+        guard let index = tabs.indices.first(where: { tabRect($0).contains(pressPoint) }) else { return }
         let tab = tabs[index]
-        if point.x >= tabRect(index).maxX - closeWidth {
+        if pressPoint.x >= tabRect(index).maxX - closeWidth {
             onPullOut?(tab.window)
         } else {
             onSelect?(tab.window)
@@ -184,6 +223,8 @@ final class OverlayManager {
     var onSelectTab: ((CGWindowID) -> Void)?
     var onPullOut: ((CGWindowID) -> Void)?
     var onDoubleClickTabs: ((TileKey) -> Void)?
+    var onDragTabsMoved: ((TileKey, CGPoint) -> Void)?
+    var onDragTabsEnded: ((TileKey, CGPoint) -> Void)?
     var onClickIcon: ((TileKey) -> Void)?
 
     private var tabBars: [TileKey: (panel: OverlayPanel, view: TabBarView)] = [:]
@@ -234,6 +275,8 @@ final class OverlayManager {
         view.onSelect = { [weak self] in self?.onSelectTab?($0) }
         view.onPullOut = { [weak self] in self?.onPullOut?($0) }
         view.onDoubleClick = { [weak self] in self?.onDoubleClickTabs?(key) }
+        view.onDragMoved = { [weak self] in self?.onDragTabsMoved?(key, $0) }
+        view.onDragEnded = { [weak self] in self?.onDragTabsEnded?(key, $0) }
         let entry = (panel: OverlayPanel(content: view), view: view)
         tabBars[key] = entry
         return entry

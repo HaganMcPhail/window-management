@@ -65,6 +65,11 @@ final class Controller: WindowTrackerDelegate {
             self.relayout()
         }
         overlays.onClickIcon = { [weak self] in self?.zoomToReadable($0) }
+        overlays.onDragTabsMoved = { [weak self] key, point in
+            guard let self else { return }
+            self.overlays.showPreview(self.groupDropTarget(for: key, at: point)?.target.preview)
+        }
+        overlays.onDragTabsEnded = { [weak self] in self?.endGroupDrag($0, at: $1) }
 
         tap.handler = { [unowned self] type, event in self.handle(type, event) }
         tapActive = tap.start()
@@ -472,6 +477,54 @@ final class Controller: WindowTrackerDelegate {
             }
             relayout()
         }
+    }
+
+    private func groupDropTarget(for key: TileKey, at point: CGPoint) -> (display: Display, space: Workspace, target: DropTarget)? {
+        guard let display = display(at: point), let space = spaces[display.id], let layout = layouts[display.id] else {
+            return nil
+        }
+        let ownLeaf = display.id == key.display ? key.node : nil
+        guard let target = space.dropTarget(forGroup: ownLeaf, at: point, layout: layout) else { return nil }
+        return (display, space, target)
+    }
+
+    /// Moves a whole tab group after its tab bar is dragged and released.
+    private func endGroupDrag(_ key: TileKey, at point: CGPoint) {
+        overlays.showPreview(nil)
+        guard let source = spaces[key.display], let group = source.node(id: key.node), group.kind == .tabs,
+              let drop = groupDropTarget(for: key, at: point), let layout = layouts[drop.display.id] else {
+            relayout()
+            return
+        }
+        let windows = group.windows
+        let active = group.activeWindow
+
+        var frames: [CGRect] = []
+        if let desktop = layout.desktopRect {
+            let tileSize = layouts[key.display]?.tile(nodeID: key.node)?.windowRect.size ?? desktop.size
+            let size = CGSize(width: min(tileSize.width, desktop.width * 0.7), height: min(tileSize.height, desktop.height * 0.7))
+            for index in windows.indices {
+                let step = CGFloat(index) * 30
+                let x = min(max(point.x - size.width / 2 + step, desktop.minX), desktop.maxX - size.width)
+                let y = min(max(point.y - 12 + step, desktop.minY), desktop.maxY - size.height)
+                frames.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            }
+        }
+
+        if drop.display.id != key.display {
+            windows.forEach(source.remove)
+        }
+        let landed = drop.space.applyGroupDrop(
+            drop.target.action, windows: windows, active: active, floatingFrames: frames, layout: layout
+        )
+        if !landed {
+            for id in windows where !isManaged(id) {
+                adopt(id, frame: tracker.windows[id]?.frame ?? drop.display.workArea, into: drop.display, frameIsOnScreen: true)
+            }
+        }
+        windows.forEach { applied[$0] = nil }
+        relayout()
+        if let active { tracker.windows[active]?.focus() }
     }
 
     private func handleMagnify(_ event: CGEvent, at point: CGPoint) -> Bool {

@@ -36,6 +36,72 @@ extension Workspace {
     ) -> DropTarget? {
         let ownLeaf = leaf(for: window)
         let soleWindowOfOwnLeaf = ownLeaf.map { $0.windows == [window] } ?? false
+        return resolveDrop(ownLeaf: ownLeaf, movesWholeLeaf: soleWindowOfOwnLeaf, at: point, layout: layout, options: options)
+    }
+
+    /// Drop target for dragging a whole tab group (by its tab bar). Pass nil
+    /// for `leafID` when the group lives in another workspace.
+    public func dropTarget(
+        forGroup leafID: Int?,
+        at point: CGPoint,
+        layout: LayoutResult,
+        options: DropOptions = DropOptions()
+    ) -> DropTarget? {
+        let ownLeaf = leafID.flatMap { node(id: $0) }
+        return resolveDrop(ownLeaf: ownLeaf, movesWholeLeaf: true, at: point, layout: layout, options: options)
+    }
+
+    /// Moves a group of windows as one tile. Works whether the windows are
+    /// still docked here, or were already removed from another workspace.
+    /// `.float` ungroups them, using `floatingFrames` (on-screen frames).
+    @discardableResult
+    public func applyGroupDrop(
+        _ action: DropAction,
+        windows: [WindowID],
+        active: WindowID?,
+        floatingFrames: [CGRect],
+        layout: LayoutResult,
+        options: DropOptions = DropOptions()
+    ) -> Bool {
+        guard let first = windows.first else { return false }
+        switch action {
+        case .float:
+            for (window, frame) in zip(windows, floatingFrames) {
+                undock(window, frame: layout.desktopSpace(frame) ?? frame)
+            }
+            return true
+        case .tab(let leafID):
+            var landed = false
+            for window in windows {
+                landed = tab(window, into: leafID) || landed
+            }
+            if let active { activate(active) }
+            return landed
+        case .split, .wrapView:
+            let docked: Bool
+            if case .split(let targetID, let edge) = action {
+                docked = dock(first, beside: targetID, edge: edge)
+            } else if case .wrapView(let edge) = action {
+                docked = dockWrappingCamera(first, edge: edge, fraction: options.wrapFraction)
+            } else {
+                docked = false
+            }
+            guard docked, let newLeaf = leaf(for: first) else { return false }
+            for window in windows.dropFirst() {
+                tab(window, into: newLeaf.id)
+            }
+            if let active { activate(active) }
+            return true
+        }
+    }
+
+    private func resolveDrop(
+        ownLeaf: Node?,
+        movesWholeLeaf soleWindowOfOwnLeaf: Bool,
+        at point: CGPoint,
+        layout: LayoutResult,
+        options: DropOptions
+    ) -> DropTarget? {
         let screen = layout.screen
 
         if let edge = screenEdge(at: point, screen: screen, band: options.screenEdgeBand) {

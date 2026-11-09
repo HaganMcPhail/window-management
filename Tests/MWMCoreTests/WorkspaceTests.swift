@@ -208,6 +208,84 @@ private func noGaps() -> LayoutOptions {
     }
 }
 
+@Suite struct GroupMoveTests {
+    /// Desktop | [1+2 tabbed] | 3, side by side.
+    private func makeWorkspace() -> (Workspace, group: Node, other: Node) {
+        let ws = Workspace()
+        ws.dock(1, beside: ws.desktop.id, edge: .right)
+        ws.dock(2, beside: ws.desktop.id, edge: .right)
+        ws.tab(2, into: ws.leaf(for: 1)!.id)
+        ws.dock(3, beside: ws.leaf(for: 1)!.id, edge: .right)
+        ws.activate(1)
+        return (ws, ws.leaf(for: 1)!, ws.leaf(for: 3)!)
+    }
+
+    @Test func groupMovesBesideAnotherTileAndKeepsItsTabs() {
+        let (ws, group, other) = makeWorkspace()
+        let layout = ws.layout(screen: screen)
+        #expect(ws.applyGroupDrop(.split(targetID: other.id, edge: .bottom), windows: group.windows, active: 1, floatingFrames: [], layout: layout))
+        let moved = ws.leaf(for: 1)!
+        #expect(moved.windows == [1, 2])
+        #expect(moved.activeWindow == 1)
+        #expect(moved.parent === other.parent)
+        #expect(moved.parent?.axis == .vertical)
+        #expect(ws.root.children.count == 2, "old group tile removed")
+    }
+
+    @Test func groupMergesIntoAnotherGroup() {
+        let (ws, group, other) = makeWorkspace()
+        let layout = ws.layout(screen: screen)
+        #expect(ws.applyGroupDrop(.tab(leafID: other.id), windows: group.windows, active: 1, floatingFrames: [], layout: layout))
+        #expect(other.windows == [3, 1, 2])
+        #expect(other.activeWindow == 1)
+    }
+
+    @Test func groupBecomesStripAcrossView() {
+        let (ws, group, _) = makeWorkspace()
+        let layout = ws.layout(screen: screen)
+        #expect(ws.applyGroupDrop(.wrapView(edge: .top), windows: group.windows, active: 2, floatingFrames: [], layout: layout))
+        #expect(ws.root.axis == .vertical)
+        #expect(ws.root.children[0].windows == [1, 2])
+        #expect(ws.root.children[0].activeWindow == 2)
+    }
+
+    @Test func droppingGroupOnDesktopUngroupsIt() {
+        let (ws, group, _) = makeWorkspace()
+        let layout = ws.layout(screen: screen)
+        let frames = [CGRect(x: 50, y: 60, width: 300, height: 200), CGRect(x: 80, y: 90, width: 300, height: 200)]
+        #expect(ws.applyGroupDrop(.float, windows: group.windows, active: 1, floatingFrames: frames, layout: layout))
+        #expect(ws.isFloating(1) && ws.isFloating(2))
+        #expect(ws.leaf(for: 1) == nil)
+    }
+
+    @Test func groupDropTargets() {
+        let (ws, group, other) = makeWorkspace()
+        let layout = ws.layout(screen: screen)
+        let own = layout.tile(nodeID: group.id)!.rect
+        let target = layout.tile(nodeID: other.id)!.rect
+        #expect(ws.dropTarget(forGroup: group.id, at: CGPoint(x: own.midX, y: own.midY), layout: layout) == nil)
+        #expect(ws.dropTarget(forGroup: group.id, at: CGPoint(x: own.maxX - 5, y: own.midY), layout: layout) == nil)
+        #expect(ws.dropTarget(forGroup: group.id, at: CGPoint(x: target.midX, y: target.midY), layout: layout)?.action == .tab(leafID: other.id))
+        #expect(ws.dropTarget(forGroup: group.id, at: CGPoint(x: 100, y: 500), layout: layout)?.action == .float)
+    }
+
+    @Test func groupArrivingFromAnotherDisplay() {
+        let source = Workspace()
+        source.dock(1, beside: source.desktop.id, edge: .right)
+        source.dock(2, beside: source.desktop.id, edge: .right)
+        source.tab(2, into: source.leaf(for: 1)!.id)
+        let windows = source.leaf(for: 1)!.windows
+        windows.forEach(source.remove)
+
+        let destination = Workspace()
+        let layout = destination.layout(screen: screen)
+        #expect(destination.dropTarget(forGroup: nil, at: CGPoint(x: 1598, y: 500), layout: layout)?.action == .wrapView(edge: .right))
+        #expect(destination.applyGroupDrop(.wrapView(edge: .right), windows: windows, active: 2, floatingFrames: [], layout: layout))
+        #expect(destination.leaf(for: 2)?.windows == [1, 2])
+        #expect(source.root === source.desktop)
+    }
+}
+
 @Suite struct ResizeTests {
     @Test func draggingSharedEdgeUpdatesWeights() {
         let ws = Workspace()
