@@ -76,24 +76,10 @@ import MWMCore
 }
 
 @Suite struct WindowPickerTests {
-    private let left = PickCandidate(window: 1, frame: CGRect(x: 0, y: 0, width: 400, height: 400))
-    private let right = PickCandidate(window: 2, frame: CGRect(x: 800, y: 0, width: 400, height: 400))
-    private let below = PickCandidate(window: 3, frame: CGRect(x: 400, y: 600, width: 400, height: 300))
-    private let farRightLow = PickCandidate(window: 4, frame: CGRect(x: 900, y: 900, width: 300, height: 300))
-
-    @Test func initialPrefersWindowUnderneath() {
-        let source = CGRect(x: 850, y: 50, width: 300, height: 300)
-        #expect(WindowPicker.initial(for: source, candidates: [left, right, below]) == 2)
-        let lonely = CGRect(x: 420, y: 420, width: 100, height: 100)
-        #expect(WindowPicker.initial(for: lonely, candidates: [left, right, below]) == 3)
-    }
-
-    @Test func arrowsMoveSpatially() {
-        let all = [left, right, below, farRightLow]
-        #expect(WindowPicker.step(from: left.frame, toward: .right, candidates: all) == 2)
-        #expect(WindowPicker.step(from: right.frame, toward: .left, candidates: all) == 1)
-        #expect(WindowPicker.step(from: right.frame, toward: .down, candidates: all) == 4)
-        #expect(WindowPicker.step(from: below.frame, toward: .up, candidates: all) == 1)
-        #expect(WindowPicker.step(from: left.frame, toward: .left, candidates: all) == nil)
+    @Test func stepsWrapAround() {
+        #expect(WindowPicker.step(from: 0, by: 1, count: 3) == 1)
+        #expect(WindowPicker.step(from: 2, by: 1, count: 3) == 0)
+        #expect(WindowPicker.step(from: 0, by: -1, count: 3) == 2)
+        #expect(WindowPicker.step(from: 0, by: 1, count: 0) == 0)
     }
 }

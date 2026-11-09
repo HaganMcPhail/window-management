@@ -128,58 +128,11 @@ public enum PickDirection: Sendable {
     case left, right, up, down
 }
 
-public struct PickCandidate: Equatable, Sendable {
-    public let window: WindowID
-    public let frame: CGRect
-
-    public init(window: WindowID, frame: CGRect) {
-        self.window = window
-        self.frame = frame
-    }
-}
-
-/// Choosing which window to tab with, from the keyboard.
+/// Choosing which window to tab with, from a list.
 public enum WindowPicker {
-    /// Starts on the window most covered by `source` (the one "under" it),
-    /// else the nearest one. `candidates` are front-to-back.
-    public static func initial(for source: CGRect, candidates: [PickCandidate]) -> WindowID? {
-        let overlaps = candidates.map { candidate -> CGFloat in
-            let overlap = candidate.frame.intersection(source)
-            return overlap.isNull ? 0 : overlap.width * overlap.height
-        }
-        if let best = overlaps.indices.max(by: { overlaps[$0] < overlaps[$1] }), overlaps[best] > 0 {
-            return candidates[best].window
-        }
-        let center = CGPoint(x: source.midX, y: source.midY)
-        return candidates.min { distance(center, $0.frame) < distance(center, $1.frame) }?.window
-    }
-
-    /// The best candidate in `direction` from `current`, favouring windows
-    /// that line up with it.
-    public static func step(from current: CGRect, toward direction: PickDirection, candidates: [PickCandidate]) -> WindowID? {
-        let origin = CGPoint(x: current.midX, y: current.midY)
-        var best: (window: WindowID, score: CGFloat)?
-        for candidate in candidates {
-            let dx = candidate.frame.midX - origin.x
-            let dy = candidate.frame.midY - origin.y
-            let along: CGFloat
-            let across: CGFloat
-            switch direction {
-            case .left: (along, across) = (-dx, abs(dy))
-            case .right: (along, across) = (dx, abs(dy))
-            case .up: (along, across) = (-dy, abs(dx))
-            case .down: (along, across) = (dy, abs(dx))
-            }
-            guard along > 1 else { continue }
-            let score = along + across * 2
-            if best == nil || score < best!.score {
-                best = (candidate.window, score)
-            }
-        }
-        return best?.window
-    }
-
-    private static func distance(_ point: CGPoint, _ rect: CGRect) -> CGFloat {
-        hypot(rect.midX - point.x, rect.midY - point.y)
+    /// Moves through `count` rows, wrapping at either end.
+    public static func step(from index: Int, by offset: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return ((index + offset) % count + count) % count
     }
 }

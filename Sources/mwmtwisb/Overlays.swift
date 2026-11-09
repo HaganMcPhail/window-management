@@ -189,6 +189,145 @@ final class HighlightView: NSView {
     }
 }
 
+struct PickerRow {
+    let icon: NSImage?
+    let appName: String
+    let title: String
+    let tabCount: Int
+}
+
+/// The ⌃⌥T switcher: one row per window or group, like ⌘Tab but as a list.
+@MainActor
+final class PickerListView: NSView {
+    static let width: CGFloat = 480
+    static let rowHeight: CGFloat = 44
+    static let headerHeight: CGFloat = 34
+    static let footerHeight: CGFloat = 30
+    static let maxVisibleRows = 10
+
+    var rows: [PickerRow] = [] { didSet { needsDisplay = true } }
+    var selected = 0 { didSet { needsDisplay = true } }
+    var onPick: ((Int) -> Void)?
+    private var firstVisible = 0
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    static func height(for count: Int) -> CGFloat {
+        headerHeight + CGFloat(min(count, maxVisibleRows)) * rowHeight + footerHeight
+    }
+
+    private func rowRect(_ index: Int) -> CGRect {
+        CGRect(x: 8, y: Self.headerHeight + CGFloat(index - firstVisible) * Self.rowHeight, width: bounds.width - 16, height: Self.rowHeight)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if selected < firstVisible { firstVisible = selected }
+        if selected >= firstVisible + Self.maxVisibleRows { firstVisible = selected - Self.maxVisibleRows + 1 }
+
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        NSColor.separatorColor.setStroke()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14).stroke()
+
+        let header: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        ("Add as a tab" as NSString).draw(at: CGPoint(x: 18, y: 11), withAttributes: header)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let visible = firstVisible..<min(rows.count, firstVisible + Self.maxVisibleRows)
+        for index in visible {
+            let row = rows[index]
+            let rect = rowRect(index)
+            let isSelected = index == selected
+            if isSelected {
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
+            }
+            row.icon?.draw(in: CGRect(x: rect.minX + 10, y: rect.midY - 14, width: 28, height: 28), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            var right = rect.maxX - 12
+            if row.tabCount > 1 {
+                let badge = "\(row.tabCount) tabs" as NSString
+                let badgeAttributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                    .foregroundColor: isSelected ? NSColor.white.withAlphaComponent(0.85) : NSColor.secondaryLabelColor,
+                ]
+                let size = badge.size(withAttributes: badgeAttributes)
+                right -= size.width
+                badge.draw(at: CGPoint(x: right, y: rect.midY - size.height / 2), withAttributes: badgeAttributes)
+                right -= 10
+            }
+            let textX = rect.minX + 48
+            let showTitle = !row.title.isEmpty && row.title != row.appName
+            let nameAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: isSelected ? NSColor.white : NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ]
+            let nameY = showTitle ? rect.minY + 6 : rect.midY - 8
+            (row.appName as NSString).draw(in: CGRect(x: textX, y: nameY, width: right - textX, height: 17), withAttributes: nameAttributes)
+            if showTitle {
+                let titleAttributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 12),
+                    .foregroundColor: isSelected ? NSColor.white.withAlphaComponent(0.85) : NSColor.secondaryLabelColor,
+                    .paragraphStyle: paragraph,
+                ]
+                (row.title as NSString).draw(in: CGRect(x: textX, y: rect.minY + 23, width: right - textX, height: 16), withAttributes: titleAttributes)
+            }
+        }
+
+        let hint: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let more = rows.count > Self.maxVisibleRows ? "  ·  \(rows.count) windows" : ""
+        ("↑↓ choose  ·  Return add  ·  Esc cancel\(more)" as NSString)
+            .draw(at: CGPoint(x: 18, y: bounds.maxY - Self.footerHeight + 8), withAttributes: hint)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let visible = firstVisible..<min(rows.count, firstVisible + Self.maxVisibleRows)
+        if let index = visible.first(where: { rowRect($0).contains(point) }) {
+            onPick?(index)
+        }
+    }
+}
+
+@MainActor
+final class PickerList {
+    private let view = PickerListView()
+    private lazy var panel: OverlayPanel = {
+        let panel = OverlayPanel(content: view, level: .popUpMenu, clickThrough: false, allSpaces: true)
+        panel.hasShadow = true
+        return panel
+    }()
+
+    var onPick: ((Int) -> Void)? {
+        get { view.onPick }
+        set { view.onPick = newValue }
+    }
+
+    /// Centres the list in `area` (AX coordinates).
+    func show(rows: [PickerRow], in area: CGRect) {
+        view.rows = rows
+        view.selected = 0
+        let size = CGSize(width: PickerListView.width, height: PickerListView.height(for: rows.count))
+        panel.show(at: CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height).integral)
+    }
+
+    func select(_ index: Int) {
+        view.selected = index
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+    }
+}
+
 @MainActor
 final class Highlight {
     private let view = HighlightView()

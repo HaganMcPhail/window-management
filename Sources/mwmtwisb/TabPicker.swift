@@ -2,19 +2,28 @@ import AppKit
 import Carbon.HIToolbox
 import MWMCore
 
-/// ⌃⌥T: outlines the focused window, then arrow keys pick which window to
-/// tab it with. Return confirms, Escape cancels.
+/// ⌃⌥T: lists the other windows so one can be added as a tab of the focused
+/// window (or its group). Arrows choose, Return adds, Escape cancels.
 @MainActor
 final class TabPicker {
+    private struct Choice {
+        let window: CGWindowID
+        let pid: pid_t
+        let frame: CGRect
+        /// Set when the choice is another group; the whole group comes along.
+        let groupID: Int?
+        let row: PickerRow
+    }
+
     private let groups: GroupManager
     private let hotKeys: HotKeys
     private let sourceHighlight = Highlight()
     private let targetHighlight = Highlight()
+    private let list = PickerList()
 
     private var source: AXWindow?
-    private var candidates: [PickCandidate] = []
-    private var owners: [CGWindowID: pid_t] = [:]
-    private var selection: CGWindowID?
+    private var choices: [Choice] = []
+    private var selection = 0
     private var tokens: [UInt32] = []
     private var timeout: DispatchWorkItem?
 
@@ -23,6 +32,10 @@ final class TabPicker {
     init(groups: GroupManager, hotKeys: HotKeys) {
         self.groups = groups
         self.hotKeys = hotKeys
+        list.onPick = { [weak self] index in
+            self?.selection = index
+            self?.confirm()
+        }
     }
 
     func begin() {
@@ -38,30 +51,18 @@ final class TabPicker {
             NSSound.beep()
             return
         }
-        let sourceGroup = Set(groups.model.group(containing: source.id)?.windows ?? [source.id])
-        var seenGroups = Set<Int>()
-        candidates = []
-        owners = [:]
-        let visible = WindowServer.visibleWindows()
-        let pids = Dictionary(visible.map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
-        for window in visible where !sourceGroup.contains(window.id) {
-            if let group = groups.model.group(containing: window.id) {
-                guard seenGroups.insert(group.id).inserted else { continue }
-                candidates.append(PickCandidate(window: group.active, frame: group.frame))
-                owners[group.active] = pids[group.active] ?? window.pid
-            } else {
-                candidates.append(PickCandidate(window: window.id, frame: window.frame))
-                owners[window.id] = window.pid
-            }
-        }
-        guard let first = WindowPicker.initial(for: sourceFrame, candidates: candidates) else {
+        choices = makeChoices(excluding: Set(groups.model.group(containing: source.id)?.windows ?? [source.id]))
+        guard !choices.isEmpty else {
             NSSound.beep()
             return
         }
         self.source = source
-        selection = first
+        selection = 0
         isActive = true
-        sourceHighlight.show(sourceFrame, style: .source, label: "Tabbing \(source.appName)")
+        sourceHighlight.show(sourceFrame, style: .source, label: "Add a tab to \(source.appName)")
+        let displays = ScreenGeometry.currentDisplays()
+        let area = Displays.bestScreen(for: sourceFrame, among: displays.map(\.frame)).map { displays[$0].workArea } ?? sourceFrame
+        list.show(rows: choices.map(\.row), in: area)
         showSelection()
         captureKeys()
         let work = DispatchWorkItem { [weak self] in self?.cancel() }
@@ -70,23 +71,26 @@ final class TabPicker {
     }
 
     func move(_ direction: PickDirection) {
-        guard isActive, let current = candidates.first(where: { $0.window == selection }) else { return }
-        if let next = WindowPicker.step(from: current.frame, toward: direction, candidates: candidates.filter { $0.window != current.window }) {
-            selection = next
-            showSelection()
-        } else {
-            NSSound.beep()
-        }
+        guard isActive else { return }
+        let offset = direction == .up || direction == .left ? -1 : 1
+        selection = WindowPicker.step(from: selection, by: offset, count: choices.count)
+        showSelection()
     }
 
     func confirm() {
-        guard isActive, let source, let selection, let pid = owners[selection],
-              let target = AXWindow.find(selection, pid: pid) else {
+        guard isActive, let source, choices.indices.contains(selection) else {
             cancel()
             return
         }
+        let choice = choices[selection]
         finish()
-        groups.join(source, with: target)
+        if let groupID = choice.groupID {
+            groups.merge(groupID, with: source)
+        } else if let target = AXWindow.find(choice.window, pid: choice.pid) {
+            groups.join(target, with: source)
+        } else {
+            NSSound.beep()
+        }
     }
 
     func cancel() {
@@ -100,18 +104,38 @@ final class TabPicker {
         tokens = []
         sourceHighlight.hide()
         targetHighlight.hide()
+        list.hide()
         source = nil
     }
 
+    /// Other windows front to back, one entry per group.
+    private func makeChoices(excluding sourceGroup: Set<CGWindowID>) -> [Choice] {
+        let visible = WindowServer.visibleWindows()
+        let pids = Dictionary(visible.map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
+        var seenGroups = Set<Int>()
+        var result: [Choice] = []
+        for window in visible where !sourceGroup.contains(window.id) {
+            let group = groups.model.group(containing: window.id)
+            if let group, !seenGroups.insert(group.id).inserted { continue }
+            let id = group?.active ?? window.id
+            let pid = pids[id] ?? window.pid
+            guard let ax = AXWindow.find(id, pid: pid), group != nil || ax.isStandard else { continue }
+            let app = NSRunningApplication(processIdentifier: pid)
+            let row = PickerRow(
+                icon: app?.icon,
+                appName: app?.localizedName ?? "Window",
+                title: ax.title,
+                tabCount: group?.windows.count ?? 1
+            )
+            result.append(Choice(window: id, pid: pid, frame: group?.frame ?? window.frame, groupID: group?.id, row: row))
+        }
+        return result
+    }
+
     private func showSelection() {
-        guard let candidate = candidates.first(where: { $0.window == selection }) else { return }
-        let name = owners[candidate.window].flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? "window"
-        targetHighlight.show(
-            candidate.frame,
-            style: .target,
-            label: "Tab with \(name)",
-            hint: "Arrow keys to choose · Return to tab · Esc to cancel"
-        )
+        guard choices.indices.contains(selection) else { return }
+        targetHighlight.show(choices[selection].frame, style: .target)
+        list.select(selection)
     }
 
     /// Plain arrows, Return and Escape belong to the picker only while it is open.

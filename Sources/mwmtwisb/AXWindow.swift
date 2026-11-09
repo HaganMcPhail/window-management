@@ -55,6 +55,12 @@ struct AXWindow {
         return title.isEmpty ? appName : title
     }
 
+    /// Ordinary document/app windows, as opposed to dialogs, panels and helpers.
+    var isStandard: Bool {
+        let subrole: String? = element.value(kAXSubroleAttribute)
+        return subrole == kAXStandardWindowSubrole as String
+    }
+
     func raise() {
         AXUIElementPerformAction(element, kAXRaiseAction as CFString)
     }
