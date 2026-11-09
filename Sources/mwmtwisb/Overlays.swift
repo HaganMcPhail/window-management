@@ -95,8 +95,14 @@ final class TabBarView: NSView {
     }
 }
 
+/// A tile on a particular display; node IDs are only unique per display.
+struct TileKey: Hashable {
+    let display: CGDirectDisplayID
+    let node: Int
+}
+
 struct IconModel: Equatable {
-    let nodeID: Int
+    let key: TileKey
     let rect: CGRect
     let icon: NSImage?
     let label: String
@@ -107,7 +113,7 @@ struct IconModel: Equatable {
 @MainActor
 final class IconTileView: NSView {
     var model: IconModel? { didSet { needsDisplay = true } }
-    var onClick: ((Int) -> Void)?
+    var onClick: ((TileKey) -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -157,7 +163,7 @@ final class IconTileView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let model { onClick?(model.nodeID) }
+        if let model { onClick?(model.key) }
     }
 }
 
@@ -177,32 +183,32 @@ final class PreviewView: NSView {
 final class OverlayManager {
     var onSelectTab: ((CGWindowID) -> Void)?
     var onPullOut: ((CGWindowID) -> Void)?
-    var onDoubleClickTabs: ((Int) -> Void)?
-    var onClickIcon: ((Int) -> Void)?
+    var onDoubleClickTabs: ((TileKey) -> Void)?
+    var onClickIcon: ((TileKey) -> Void)?
 
-    private var tabBars: [Int: (panel: OverlayPanel, view: TabBarView)] = [:]
-    private var icons: [Int: (panel: OverlayPanel, view: IconTileView)] = [:]
+    private var tabBars: [TileKey: (panel: OverlayPanel, view: TabBarView)] = [:]
+    private var icons: [TileKey: (panel: OverlayPanel, view: IconTileView)] = [:]
     private lazy var preview = OverlayPanel(content: PreviewView(), clickThrough: true)
     private var previewRect: CGRect?
 
-    func update(tabBars models: [Int: (rect: CGRect, tabs: [TabModel])], icons iconModels: [IconModel]) {
-        for (nodeID, entry) in tabBars where models[nodeID] == nil {
+    func update(tabBars models: [TileKey: (rect: CGRect, tabs: [TabModel])], icons iconModels: [IconModel]) {
+        for (key, entry) in tabBars where models[key] == nil {
             entry.panel.orderOut(nil)
-            tabBars[nodeID] = nil
+            tabBars[key] = nil
         }
-        for (nodeID, model) in models {
-            let entry = tabBars[nodeID] ?? makeTabBar(nodeID)
+        for (key, model) in models {
+            let entry = tabBars[key] ?? makeTabBar(key)
             entry.view.tabs = model.tabs
             entry.panel.show(at: model.rect)
         }
 
-        let wanted = Dictionary(uniqueKeysWithValues: iconModels.map { ($0.nodeID, $0) })
-        for (nodeID, entry) in icons where wanted[nodeID] == nil {
+        let wanted = Dictionary(uniqueKeysWithValues: iconModels.map { ($0.key, $0) })
+        for (key, entry) in icons where wanted[key] == nil {
             entry.panel.orderOut(nil)
-            icons[nodeID] = nil
+            icons[key] = nil
         }
         for model in iconModels {
-            let entry = icons[model.nodeID] ?? makeIcon(model.nodeID)
+            let entry = icons[model.key] ?? makeIcon(model.key)
             entry.view.model = model
             entry.panel.show(at: model.rect)
         }
@@ -223,21 +229,21 @@ final class OverlayManager {
         showPreview(nil)
     }
 
-    private func makeTabBar(_ nodeID: Int) -> (panel: OverlayPanel, view: TabBarView) {
+    private func makeTabBar(_ key: TileKey) -> (panel: OverlayPanel, view: TabBarView) {
         let view = TabBarView()
         view.onSelect = { [weak self] in self?.onSelectTab?($0) }
         view.onPullOut = { [weak self] in self?.onPullOut?($0) }
-        view.onDoubleClick = { [weak self] in self?.onDoubleClickTabs?(nodeID) }
+        view.onDoubleClick = { [weak self] in self?.onDoubleClickTabs?(key) }
         let entry = (panel: OverlayPanel(content: view), view: view)
-        tabBars[nodeID] = entry
+        tabBars[key] = entry
         return entry
     }
 
-    private func makeIcon(_ nodeID: Int) -> (panel: OverlayPanel, view: IconTileView) {
+    private func makeIcon(_ key: TileKey) -> (panel: OverlayPanel, view: IconTileView) {
         let view = IconTileView()
         view.onClick = { [weak self] in self?.onClickIcon?($0) }
         let entry = (panel: OverlayPanel(content: view), view: view)
-        icons[nodeID] = entry
+        icons[key] = entry
         return entry
     }
 }

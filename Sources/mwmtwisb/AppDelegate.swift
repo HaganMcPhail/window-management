@@ -68,17 +68,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateStatusTitle() {
-        let depth = controller.workspace.camera.depth
+        guard let (display, space) = controller.statusContext() else { return }
+        let depth = space.camera.depth
         statusItem?.button?.title = depth > 0 ? " \(depth)" : ""
-        statusItem?.button?.toolTip = "Viewing: \(controller.describe(controller.workspace.camera))"
+        statusItem?.button?.toolTip = "\(display.name): \(controller.describe(space.camera))"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let ws = controller.workspace
         let c = controller
 
-        guard c.isRunning else {
+        guard c.isRunning, let (display, ws) = c.menuContext() else {
             menu.addItem(ActionItem("Grant Accessibility Access…") {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
             })
@@ -87,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let header = NSMenuItem(title: "Viewing: \(c.describe(ws.camera))", action: nil, keyEquivalent: "")
+        let id = display.id
+        let header = NSMenuItem(title: "\(display.name): \(c.describe(ws.camera))", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
         if !c.tapActive {
@@ -97,12 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        menu.addItem(ActionItem("Back", key: String(UnicodeScalar(NSLeftArrowFunctionKey)!), enabled: ws.canGoBack) { c.back() })
-        menu.addItem(ActionItem("Forward", key: String(UnicodeScalar(NSRightArrowFunctionKey)!), enabled: ws.canGoForward) { c.forward() })
-        menu.addItem(ActionItem("Zoom Out", key: String(UnicodeScalar(NSUpArrowFunctionKey)!), enabled: ws.camera.parent != nil) { c.zoomOut() })
-        menu.addItem(ActionItem("Zoom In", key: String(UnicodeScalar(NSDownArrowFunctionKey)!), enabled: !ws.camera.isLeaf) { c.zoomIn() })
-        menu.addItem(ActionItem("Overview", key: "o", enabled: ws.camera !== ws.root) { c.overview() })
-        menu.addItem(ActionItem("Desktop", key: "d") { c.toggleDesktop() })
+        menu.addItem(ActionItem("Back", key: String(UnicodeScalar(NSLeftArrowFunctionKey)!), enabled: ws.canGoBack) { c.back(id) })
+        menu.addItem(ActionItem("Forward", key: String(UnicodeScalar(NSRightArrowFunctionKey)!), enabled: ws.canGoForward) { c.forward(id) })
+        menu.addItem(ActionItem("Zoom Out", key: String(UnicodeScalar(NSUpArrowFunctionKey)!), enabled: ws.camera.parent != nil) { c.zoomOut(id) })
+        menu.addItem(ActionItem("Zoom In", key: String(UnicodeScalar(NSDownArrowFunctionKey)!), enabled: !ws.camera.isLeaf) { c.zoomIn(id) })
+        menu.addItem(ActionItem("Overview", key: "o", enabled: ws.camera !== ws.root) { c.overview(id) })
+        menu.addItem(ActionItem("Desktop", key: "d") { c.toggleDesktop(id) })
         menu.addItem(.separator())
 
         let framesHeader = NSMenuItem(title: "Saved Frames", action: nil, keyEquivalent: "")
@@ -110,16 +111,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(framesHeader)
         for (index, frame) in ws.savedFrames.enumerated() {
             let key = index < 9 ? "\(index + 1)" : ""
-            let item = ActionItem(frame.name, key: key) { c.goToFrame(id: frame.id) }
+            let item = ActionItem(frame.name, key: key) { c.goToFrame(id: frame.id, on: id) }
             item.state = frame.nodeID == ws.camera.id ? .on : .off
             menu.addItem(item)
         }
-        menu.addItem(ActionItem("Save Current Frame", key: "s") { c.saveFrame() })
+        menu.addItem(ActionItem("Save Current Frame", key: "s") { c.saveFrame(id) })
         if !ws.savedFrames.isEmpty {
             let remove = NSMenuItem(title: "Remove Saved Frame", action: nil, keyEquivalent: "")
             let submenu = NSMenu()
             for frame in ws.savedFrames {
-                submenu.addItem(ActionItem(frame.name) { c.removeFrame(id: frame.id) })
+                submenu.addItem(ActionItem(frame.name) { c.removeFrame(id: frame.id, on: id) })
             }
             remove.submenu = submenu
             menu.addItem(remove)

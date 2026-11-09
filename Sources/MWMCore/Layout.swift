@@ -64,6 +64,54 @@ public enum Geometry {
             height: frame.height * sy
         )
     }
+
+    /// Index of the screen showing most of `rect`, else the one nearest its centre.
+    public static func bestScreen(for rect: CGRect, among screens: [CGRect]) -> Int? {
+        guard !screens.isEmpty else { return nil }
+        let areas = screens.map { screen -> CGFloat in
+            let overlap = screen.intersection(rect)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
+        }
+        if let best = areas.indices.max(by: { areas[$0] < areas[$1] }), areas[best] > 0 {
+            return best
+        }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        return screens.indices.min { distance(center, screens[$0]) < distance(center, screens[$1]) }
+    }
+
+    public static func screen(containing point: CGPoint, among screens: [CGRect]) -> Int? {
+        if let index = screens.firstIndex(where: { $0.contains(point) }) { return index }
+        return screens.indices.min { distance(point, screens[$0]) < distance(point, screens[$1]) }
+    }
+
+    /// Top-left origin that tucks a window of `size` behind a screen corner,
+    /// leaving 1pt on screen, without it spilling onto a neighbouring display.
+    /// macOS drags windows that overlap another display onto it.
+    public static func parkingOrigin(for size: CGSize, preferring preferred: CGRect, screens: [CGRect]) -> CGPoint {
+        let ordered = [preferred] + screens.filter { $0 != preferred }
+        for screen in ordered {
+            let candidates = [
+                CGPoint(x: screen.maxX - 1, y: screen.maxY - 1),
+                CGPoint(x: screen.minX - size.width + 1, y: screen.maxY - 1),
+            ]
+            for origin in candidates {
+                let parked = CGRect(origin: origin, size: size)
+                let spill = screens.reduce(CGFloat(0)) { total, other in
+                    let overlap = other.intersection(parked)
+                    return total + (overlap.isNull ? 0 : overlap.width * overlap.height)
+                }
+                if spill <= 4 { return origin }
+            }
+        }
+        let union = screens.reduce(preferred) { $0.union($1) }
+        return CGPoint(x: union.maxX - 1, y: union.maxY - 1)
+    }
+
+    private static func distance(_ point: CGPoint, _ rect: CGRect) -> CGFloat {
+        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+        return hypot(dx, dy)
+    }
 }
 
 extension Workspace {

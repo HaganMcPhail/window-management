@@ -132,6 +132,15 @@ enum WindowServer {
     }
 }
 
+struct Display: Equatable {
+    let id: CGDirectDisplayID
+    let name: String
+    /// Whole display, AX coordinates.
+    let frame: CGRect
+    /// Usable area minus menu bar and Dock, AX coordinates.
+    let workArea: CGRect
+}
+
 enum ScreenGeometry {
     /// Height of the primary (menu bar) screen, the pivot between AppKit's
     /// bottom-left and the Accessibility API's top-left coordinates.
@@ -145,26 +154,45 @@ enum ScreenGeometry {
         CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    /// Usable area of the primary screen (minus menu bar and Dock), in AX coordinates.
-    static var workArea: CGRect {
-        guard let screen = NSScreen.screens.first else { return .zero }
-        return toAX(screen.visibleFrame)
+    static func currentDisplays() -> [Display] {
+        let menuBars = menuBarFrames()
+        return NSScreen.screens.compactMap { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return nil
+            }
+            let frame = toAX(screen.frame)
+            var work = toAX(screen.visibleFrame)
+            // visibleFrame can omit the menu bar on secondary displays, so
+            // trim whatever menu bar the window server actually draws there.
+            for bar in menuBars where bar.intersects(work) && abs(bar.minY - frame.minY) < 2 {
+                let top = max(work.minY, bar.maxY)
+                work = CGRect(x: work.minX, y: top, width: work.width, height: work.maxY - top)
+            }
+            return Display(id: number.uint32Value, name: screen.localizedName, frame: frame, workArea: work)
+        }
     }
 
-    static var fullScreen: CGRect {
-        guard let screen = NSScreen.screens.first else { return .zero }
-        return toAX(screen.frame)
+    private static func menuBarFrames() -> [CGRect] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        let level = Int(CGWindowLevelForKey(.mainMenuWindow))
+        return list.compactMap { info in
+            guard (info[kCGWindowLayer as String] as? Int) == level,
+                  (info[kCGWindowName as String] as? String) == "Menubar",
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
+        }
     }
 
-    /// Bottom-right corner where hidden windows are parked, mostly off-screen.
-    static var parkingSpot: CGPoint {
-        let full = fullScreen
-        return CGPoint(x: full.maxX - 1, y: full.maxY - 1)
+    /// Cursor position in AX coordinates.
+    static var mouseLocation: CGPoint {
+        CGEvent(source: nil)?.location ?? .zero
     }
 
-    static func isMostlyOffscreen(_ rect: CGRect) -> Bool {
-        let visible = NSScreen.screens.reduce(CGFloat(0)) { total, screen in
-            let intersection = toAX(screen.frame).intersection(rect)
+    static func isMostlyOffscreen(_ rect: CGRect, displays: [Display]) -> Bool {
+        let visible = displays.reduce(CGFloat(0)) { total, display in
+            let intersection = display.frame.intersection(rect)
             return total + (intersection.isNull ? 0 : intersection.width * intersection.height)
         }
         return visible < min(rect.width * rect.height * 0.25, 120 * 120)

@@ -2,16 +2,19 @@ import AppKit
 import Carbon.HIToolbox
 import MWMCore
 
+/// Owns one independent workspace per display and keeps real windows in
+/// sync with them.
 @MainActor
 final class Controller: WindowTrackerDelegate {
-    let workspace = Workspace()
     let tracker = WindowTracker()
     private let tap = EventTap()
     private let hotKeys = HotKeys()
     private let overlays = OverlayManager()
     private var options = LayoutOptions()
 
-    private(set) var layout: LayoutResult
+    private(set) var displays: [Display] = []
+    private var spaces: [CGDirectDisplayID: Workspace] = [:]
+    private var layouts: [CGDirectDisplayID: LayoutResult] = [:]
     private(set) var isRunning = false
     private(set) var tapActive = false
     /// Windows actually on screen after the last layout.
@@ -21,13 +24,14 @@ final class Controller: WindowTrackerDelegate {
     private var actual: [CGWindowID: CGRect] = [:]
     private var parked: Set<CGWindowID> = []
     /// Tiles whose window refused to shrink to fit; shown as icons instead.
-    private var refusedTiles: Set<Int> = []
+    private var refusedTiles: Set<TileKey> = []
     private var suppressFocusUntil = Date.distantPast
     private var layoutScheduled = false
 
     private struct Drag {
         let window: CGWindowID
         let startFrame: CGRect
+        let source: CGDirectDisplayID
         var moving = false
     }
     private var drag: Drag?
@@ -47,7 +51,7 @@ final class Controller: WindowTrackerDelegate {
     var onChange: (() -> Void)?
 
     init() {
-        layout = workspace.layout(screen: ScreenGeometry.workArea)
+        refreshDisplays()
     }
 
     func start() {
@@ -55,9 +59,9 @@ final class Controller: WindowTrackerDelegate {
         isRunning = true
         overlays.onSelectTab = { [weak self] in self?.selectTab($0) }
         overlays.onPullOut = { [weak self] in self?.pullOut($0) }
-        overlays.onDoubleClickTabs = { [weak self] nodeID in
-            guard let self, let node = self.workspace.node(id: nodeID) else { return }
-            self.workspace.toggleFocus(node)
+        overlays.onDoubleClickTabs = { [weak self] key in
+            guard let self, let space = self.spaces[key.display], let node = space.node(id: key.node) else { return }
+            space.toggleFocus(node)
             self.relayout()
         }
         overlays.onClickIcon = { [weak self] in self?.zoomToReadable($0) }
@@ -75,6 +79,103 @@ final class Controller: WindowTrackerDelegate {
         relayout()
     }
 
+    // MARK: Displays
+
+    private func refreshDisplays() {
+        let current = ScreenGeometry.currentDisplays()
+        guard !current.isEmpty, current != displays else { return }
+        let previous = displays
+        displays = current
+        for display in current where spaces[display.id] == nil {
+            spaces[display.id] = Workspace()
+        }
+        let currentIDs = Set(current.map(\.id))
+        let fallback = current[0]
+        for gone in previous where !currentIDs.contains(gone.id) {
+            guard let space = spaces.removeValue(forKey: gone.id) else { continue }
+            layouts[gone.id] = nil
+            for id in space.managedWindows {
+                let frame = space.floating[id].map { Geometry.map($0, from: gone.workArea, to: fallback.workArea) }
+                    ?? centered(size: actual[id]?.size, in: fallback.workArea)
+                adopt(id, frame: frame, into: fallback, frameIsOnScreen: false)
+            }
+        }
+    }
+
+    private func display(id: CGDirectDisplayID) -> Display? {
+        displays.first { $0.id == id }
+    }
+
+    private func display(at point: CGPoint) -> Display? {
+        Geometry.screen(containing: point, among: displays.map(\.frame)).map { displays[$0] }
+    }
+
+    private func display(for rect: CGRect) -> Display? {
+        Geometry.bestScreen(for: rect, among: displays.map(\.frame)).map { displays[$0] }
+    }
+
+    private func home(of window: CGWindowID) -> (display: Display, space: Workspace)? {
+        for display in displays {
+            if let space = spaces[display.id], space.contains(window) { return (display, space) }
+        }
+        return nil
+    }
+
+    private func isManaged(_ window: CGWindowID) -> Bool {
+        home(of: window) != nil
+    }
+
+    /// The display keyboard commands act on: the focused window's, else the cursor's.
+    private func activeDisplay() -> Display? {
+        if let id = tracker.focusedWindowID(), let home = home(of: id) { return home.display }
+        return display(at: ScreenGeometry.mouseLocation) ?? displays.first
+    }
+
+    private func resolve(_ displayID: CGDirectDisplayID?) -> (display: Display, space: Workspace)? {
+        guard let display = displayID.flatMap({ display(id: $0) }) ?? activeDisplay(),
+              let space = spaces[display.id] else { return nil }
+        return (display, space)
+    }
+
+    /// The display under the cursor, which is where the menu bar was clicked.
+    func menuContext() -> (display: Display, space: Workspace)? {
+        guard let display = display(at: ScreenGeometry.mouseLocation) ?? displays.first,
+              let space = spaces[display.id] else { return nil }
+        return (display, space)
+    }
+
+    func statusContext() -> (display: Display, space: Workspace)? {
+        resolve(nil)
+    }
+
+    private func centered(size: CGSize?, in area: CGRect) -> CGRect {
+        let size = CGSize(
+            width: min(size?.width ?? area.width * 0.55, area.width * 0.8),
+            height: min(size?.height ?? area.height * 0.65, area.height * 0.8)
+        )
+        return CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// Hands a window to `display`: floating when its desktop is showing,
+    /// otherwise docked beside the largest visible tile so it stays in view.
+    /// `frameIsOnScreen` means the frame is where the window sits right now,
+    /// possibly inside a scaled-down desktop tile.
+    private func adopt(_ id: CGWindowID, frame: CGRect, into display: Display, frameIsOnScreen: Bool) {
+        guard let space = spaces[display.id] else { return }
+        guard let layout = layouts[display.id], layout.desktopRect == nil else {
+            let desktopFrame = frameIsOnScreen ? (layouts[display.id]?.desktopSpace(frame) ?? frame) : frame
+            space.addFloating(id, frame: desktopFrame)
+            return
+        }
+        let tiles = layout.tiles.filter { !$0.isDesktop && !$0.isIcon }
+        if let largest = tiles.max(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
+            let edge: Edge = largest.rect.width >= largest.rect.height ? .right : .bottom
+            space.dock(id, beside: largest.nodeID, edge: edge)
+        } else {
+            space.dockWrappingCamera(id, edge: .right, fraction: 0.5)
+        }
+    }
+
     // MARK: Layout
 
     func setNeedsLayout() {
@@ -88,31 +189,40 @@ final class Controller: WindowTrackerDelegate {
 
     func relayout() {
         guard isRunning else { return }
+        refreshDisplays()
         syncFloatingFrames()
-        let next = workspace.layout(screen: ScreenGeometry.workArea, options: options)
         suppressFocusUntil = Date().addingTimeInterval(0.6)
 
         var visible = Set<CGWindowID>()
-        var refused = Set<Int>()
-        for tile in next.tiles where !tile.isDesktop && !tile.isIcon {
-            guard let id = tile.activeWindow, let window = tracker.windows[id] else { continue }
-            let result = place(window, in: tile.windowRect)
-            if result.width <= tile.windowRect.width + 40, result.height <= tile.windowRect.height + 40 {
+        var refused = Set<TileKey>()
+        var next: [CGDirectDisplayID: LayoutResult] = [:]
+        for display in displays {
+            guard let space = spaces[display.id] else { continue }
+            let layout = space.layout(screen: display.workArea, options: options)
+            next[display.id] = layout
+            for tile in layout.tiles where !tile.isDesktop && !tile.isIcon {
+                guard let id = tile.activeWindow, let window = tracker.windows[id] else { continue }
+                let result = place(window, in: tile.windowRect)
+                if result.width <= tile.windowRect.width + 40, result.height <= tile.windowRect.height + 40 {
+                    visible.insert(id)
+                } else {
+                    refused.insert(TileKey(display: display.id, node: tile.nodeID))
+                }
+            }
+            for (id, frame) in layout.floatingFrames {
+                guard let window = tracker.windows[id] else { continue }
+                place(window, in: frame)
                 visible.insert(id)
-            } else {
-                refused.insert(tile.nodeID)
             }
         }
-        for (id, frame) in next.floatingFrames {
-            guard let window = tracker.windows[id] else { continue }
-            place(window, in: frame)
-            visible.insert(id)
-        }
-        for id in workspace.managedWindows where !visible.contains(id) {
-            if let window = tracker.windows[id] { park(window) }
+        for display in displays {
+            guard let space = spaces[display.id] else { continue }
+            for id in space.managedWindows where !visible.contains(id) {
+                if let window = tracker.windows[id] { park(window, near: display) }
+            }
         }
 
-        layout = next
+        layouts = next
         visibleWindows = visible
         refusedTiles = refused
         updateOverlays()
@@ -133,92 +243,93 @@ final class Controller: WindowTrackerDelegate {
         return result
     }
 
-    private func park(_ window: AXWindow) {
+    private func park(_ window: AXWindow, near display: Display) {
         guard !parked.contains(window.id) else { return }
-        window.setPosition(ScreenGeometry.parkingSpot)
+        let size = actual[window.id]?.size ?? window.frame?.size ?? CGSize(width: 800, height: 600)
+        window.setPosition(Geometry.parkingOrigin(for: size, preferring: display.frame, screens: displays.map(\.frame)))
         parked.insert(window.id)
         applied[window.id] = nil
         actual[window.id] = nil
     }
 
-    /// Picks up moves/resizes the user made to floating windows since the last layout.
+    /// Picks up moves/resizes the user made to floating windows since the
+    /// last layout, including moving one onto another display.
     private func syncFloatingFrames() {
-        for (id, _) in workspace.floating where !parked.contains(id) {
-            guard let last = applied[id], let window = tracker.windows[id], let frame = window.frame else { continue }
-            if abs(frame.minX - last.minX) > 2 || abs(frame.minY - last.minY) > 2
-                || abs(frame.width - last.width) > 2 || abs(frame.height - last.height) > 2 {
-                workspace.setFloatingFrame(id, frame: layout.desktopSpace(frame) ?? frame)
+        for display in displays {
+            guard let space = spaces[display.id] else { continue }
+            let layout = layouts[display.id]
+            for id in Array(space.floating.keys) where !parked.contains(id) {
+                guard let last = applied[id], let window = tracker.windows[id], let frame = window.frame else { continue }
+                let changed = abs(frame.minX - last.minX) > 2 || abs(frame.minY - last.minY) > 2
+                    || abs(frame.width - last.width) > 2 || abs(frame.height - last.height) > 2
+                guard changed else { continue }
                 applied[id] = nil
+                if let destination = self.display(for: frame), destination.id != display.id {
+                    space.remove(id)
+                    adopt(id, frame: frame, into: destination, frameIsOnScreen: true)
+                } else {
+                    space.setFloatingFrame(id, frame: layout?.desktopSpace(frame) ?? frame)
+                }
             }
         }
     }
 
     private func updateOverlays() {
-        var bars: [Int: (rect: CGRect, tabs: [TabModel])] = [:]
+        var bars: [TileKey: (rect: CGRect, tabs: [TabModel])] = [:]
         var icons: [IconModel] = []
-        for tile in layout.tiles {
-            if tile.isIcon || refusedTiles.contains(tile.nodeID) {
-                icons.append(iconModel(for: tile))
-            } else if let bar = tile.tabBarRect {
-                bars[tile.nodeID] = (bar, tile.windows.map { id in
-                    let window = tracker.windows[id]
-                    return TabModel(
-                        window: id,
-                        title: window?.displayTitle ?? "Window",
-                        icon: window?.app?.icon,
-                        isActive: id == tile.activeWindow
-                    )
-                })
+        for (displayID, layout) in layouts {
+            let space = spaces[displayID]
+            for tile in layout.tiles {
+                let key = TileKey(display: displayID, node: tile.nodeID)
+                if tile.isIcon || refusedTiles.contains(key) {
+                    icons.append(iconModel(for: tile, key: key, floatingCount: space?.floating.count ?? 0))
+                } else if let bar = tile.tabBarRect {
+                    bars[key] = (bar, tile.windows.map { id in
+                        let window = tracker.windows[id]
+                        return TabModel(
+                            window: id,
+                            title: window?.displayTitle ?? "Window",
+                            icon: window?.app?.icon,
+                            isActive: id == tile.activeWindow
+                        )
+                    })
+                }
             }
         }
         overlays.update(tabBars: bars, icons: icons)
     }
 
-    private func iconModel(for tile: Tile) -> IconModel {
+    private func iconModel(for tile: Tile, key: TileKey, floatingCount: Int) -> IconModel {
         if tile.isDesktop {
             return IconModel(
-                nodeID: tile.nodeID,
+                key: key,
                 rect: tile.rect,
                 icon: NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app"),
                 label: "Desktop",
-                count: workspace.floating.count
+                count: floatingCount
             )
         }
         let app = tile.activeWindow.flatMap { tracker.windows[$0] }
-        return IconModel(
-            nodeID: tile.nodeID,
-            rect: tile.rect,
-            icon: app?.app?.icon,
-            label: app?.appName ?? "Window",
-            count: tile.windows.count
-        )
+        return IconModel(key: key, rect: tile.rect, icon: app?.app?.icon, label: app?.appName ?? "Window", count: tile.windows.count)
     }
 
     // MARK: Tracker
 
     func trackerDidAdd(_ window: AXWindow) {
-        guard !workspace.contains(window.id), var frame = window.frame else { return }
-        let area = ScreenGeometry.workArea
-        if ScreenGeometry.isMostlyOffscreen(frame) {
-            let size = CGSize(width: min(frame.width, area.width * 0.7), height: min(frame.height, area.height * 0.7))
-            frame = CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+        guard !isManaged(window.id), var frame = window.frame else { return }
+        if ScreenGeometry.isMostlyOffscreen(frame, displays: displays) {
+            let target = display(at: ScreenGeometry.mouseLocation) ?? displays.first
+            frame = centered(size: frame.size, in: target?.workArea ?? frame)
         }
-        if layout.desktopRect != nil || !isRunning {
-            workspace.addFloating(window.id, frame: frame)
-        } else {
-            let tiles = layout.tiles.filter { !$0.isDesktop && !$0.isIcon }
-            if let largest = tiles.max(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
-                let edge: Edge = largest.rect.width >= largest.rect.height ? .right : .bottom
-                workspace.dock(window.id, beside: largest.nodeID, edge: edge)
-            } else {
-                workspace.dockWrappingCamera(window.id, edge: .right, fraction: 0.5)
-            }
-        }
+        guard let destination = display(for: frame) else { return }
+        adopt(window.id, frame: frame, into: destination, frameIsOnScreen: false)
         setNeedsLayout()
     }
 
     func trackerDidRemove(_ id: CGWindowID) {
-        workspace.remove(id)
+        for space in spaces.values {
+            space.remove(id)
+        }
         applied[id] = nil
         actual[id] = nil
         parked.remove(id)
@@ -228,7 +339,7 @@ final class Controller: WindowTrackerDelegate {
     func trackerFocusChanged() {
         guard isRunning, Date() > suppressFocusUntil, drag == nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self, let id = self.tracker.focusedWindowID(), self.workspace.contains(id),
+            guard let self, let id = self.tracker.focusedWindowID(), self.isManaged(id),
                   !self.visibleWindows.contains(id) else { return }
             self.reveal(id)
         }
@@ -236,15 +347,16 @@ final class Controller: WindowTrackerDelegate {
 
     /// Brings a window that is parked (other view, background tab, or icon) into view.
     private func reveal(_ id: CGWindowID) {
-        let screen = ScreenGeometry.workArea
-        if let leaf = workspace.leaf(for: id) {
-            workspace.activate(id)
-            if !workspace.layout(screen: screen, options: options).visibleWindows.contains(id) {
-                workspace.navigate(to: workspace.readableView(for: leaf.id, screen: screen, options: options) ?? leaf)
+        guard let (display, space) = home(of: id) else { return }
+        let screen = display.workArea
+        if let leaf = space.leaf(for: id) {
+            space.activate(id)
+            if !space.layout(screen: screen, options: options).visibleWindows.contains(id) {
+                space.navigate(to: space.readableView(for: leaf.id, screen: screen, options: options) ?? leaf)
             }
         } else {
-            let desktop = workspace.desktop
-            workspace.navigate(to: workspace.readableView(for: desktop.id, screen: screen, options: options) ?? desktop)
+            let desktop = space.desktop
+            space.navigate(to: space.readableView(for: desktop.id, screen: screen, options: options) ?? desktop)
         }
         relayout()
     }
@@ -290,29 +402,38 @@ final class Controller: WindowTrackerDelegate {
     }
 
     private func dockedTitleBarHit(_ point: CGPoint) -> CGWindowID? {
-        for tile in layout.tiles where !tile.isDesktop && !tile.isIcon {
-            guard let id = tile.activeWindow, visibleWindows.contains(id) else { continue }
-            let frame = actual[id] ?? tile.windowRect
-            let titleBar = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 30)
-            if titleBar.contains(point), WindowServer.topWindow(at: point) == id {
-                return id
+        for layout in layouts.values {
+            for tile in layout.tiles where !tile.isDesktop && !tile.isIcon {
+                guard let id = tile.activeWindow, visibleWindows.contains(id) else { continue }
+                let frame = actual[id] ?? tile.windowRect
+                let titleBar = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 30)
+                if titleBar.contains(point), WindowServer.topWindow(at: point) == id {
+                    return id
+                }
             }
         }
         return nil
     }
 
     private func desktopDoubleClick(at point: CGPoint) {
-        guard let tile = layout.tiles.first(where: { $0.isDesktop && !$0.isIcon }), tile.rect.contains(point),
+        guard let display = display(at: point), let space = spaces[display.id], let layout = layouts[display.id],
+              let tile = layout.tiles.first(where: { $0.isDesktop && !$0.isIcon }), tile.rect.contains(point),
               WindowServer.topWindow(at: point) == nil, !WindowServer.isOverDesktopIcon(point) else { return }
-        workspace.toggleFocus(workspace.desktop)
+        space.toggleFocus(space.desktop)
         relayout()
     }
 
     private func beginDrag(at point: CGPoint) {
         drag = nil
-        guard let id = WindowServer.topWindow(at: point), workspace.contains(id),
+        guard let id = WindowServer.topWindow(at: point), let home = home(of: id),
               let window = tracker.windows[id], let frame = window.frame else { return }
-        drag = Drag(window: id, startFrame: frame)
+        drag = Drag(window: id, startFrame: frame, source: home.display.id)
+    }
+
+    private func dropTarget(for id: CGWindowID, at point: CGPoint) -> (display: Display, space: Workspace, target: DropTarget)? {
+        guard let display = display(at: point), let space = spaces[display.id], let layout = layouts[display.id],
+              let target = space.dropTarget(for: id, at: point, layout: layout) else { return nil }
+        return (display, space, target)
     }
 
     private func updateDrag(at point: CGPoint) {
@@ -322,8 +443,7 @@ final class Controller: WindowTrackerDelegate {
         }
         drag = current
         guard current.moving else { return }
-        let target = workspace.dropTarget(for: current.window, at: point, layout: layout)
-        overlays.showPreview(target?.preview)
+        overlays.showPreview(dropTarget(for: current.window, at: point)?.target.preview)
     }
 
     private func endDrag(at point: CGPoint) {
@@ -334,14 +454,20 @@ final class Controller: WindowTrackerDelegate {
         let id = finished.window
         let moved = distance(frame.origin, finished.startFrame.origin) > 3
         if sameSize(frame, finished.startFrame) && (finished.moving || moved) {
-            if let target = workspace.dropTarget(for: id, at: point, layout: layout) {
-                workspace.applyDrop(target.action, window: id, frame: frame, layout: layout)
+            if let drop = dropTarget(for: id, at: point), let layout = layouts[drop.display.id] {
+                if drop.display.id != finished.source {
+                    spaces[finished.source]?.remove(id)
+                }
+                let landed = drop.space.applyDrop(drop.target.action, window: id, frame: frame, layout: layout)
+                if !landed, !isManaged(id) {
+                    adopt(id, frame: frame, into: drop.display, frameIsOnScreen: true)
+                }
             }
             applied[id] = nil
             relayout()
         } else if !sameSize(frame, finished.startFrame) {
-            if !workspace.isFloating(id) {
-                workspace.applyResize(of: id, to: frame, layout: layout)
+            if let home = home(of: id), !home.space.isFloating(id), let layout = layouts[home.display.id] {
+                home.space.applyResize(of: id, to: frame, layout: layout)
                 applied.removeAll()
             }
             relayout()
@@ -363,8 +489,9 @@ final class Controller: WindowTrackerDelegate {
         if !gesture.fired, abs(gesture.total) > 0.3 {
             gesture.fired = true
             let zoomingIn = gesture.total > 0
+            let displayID = display(at: point)?.id
             DispatchQueue.main.async { [weak self] in
-                if zoomingIn { self?.zoomIn(at: point) } else { self?.zoomOut() }
+                if zoomingIn { self?.zoomIn(at: point) } else { self?.zoomOut(displayID) }
             }
         }
         pinch = gesture
@@ -379,28 +506,40 @@ final class Controller: WindowTrackerDelegate {
         hypot(a.x - b.x, a.y - b.y)
     }
 
-    // MARK: Commands
+    // MARK: Commands (nil display = the focused window's display)
 
-    func back() { if workspace.back() { relayout() } }
-    func forward() { if workspace.forward() { relayout() } }
-    func zoomOut() { if workspace.zoomOut() { relayout() } }
+    func back(_ displayID: CGDirectDisplayID? = nil) {
+        if resolve(displayID)?.space.back() == true { relayout() }
+    }
 
-    func zoomIn() {
-        let anchor = tracker.focusedWindowID().flatMap { workspace.leaf(for: $0) }
-        if workspace.zoomIn(toward: anchor) { relayout() }
+    func forward(_ displayID: CGDirectDisplayID? = nil) {
+        if resolve(displayID)?.space.forward() == true { relayout() }
+    }
+
+    func zoomOut(_ displayID: CGDirectDisplayID? = nil) {
+        if resolve(displayID)?.space.zoomOut() == true { relayout() }
+    }
+
+    func zoomIn(_ displayID: CGDirectDisplayID? = nil) {
+        guard let (_, space) = resolve(displayID) else { return }
+        let anchor = tracker.focusedWindowID().flatMap { space.leaf(for: $0) }
+        if space.zoomIn(toward: anchor) { relayout() }
     }
 
     func zoomIn(at point: CGPoint) {
-        if workspace.zoomIn(at: point, layout: layout) { relayout() }
+        guard let display = display(at: point), let space = spaces[display.id], let layout = layouts[display.id] else { return }
+        if space.zoomIn(at: point, layout: layout) { relayout() }
     }
 
-    func overview() {
-        workspace.overview()
+    func overview(_ displayID: CGDirectDisplayID? = nil) {
+        guard let (_, space) = resolve(displayID) else { return }
+        space.overview()
         relayout()
     }
 
-    func toggleDesktop() {
-        workspace.toggleFocus(workspace.desktop)
+    func toggleDesktop(_ displayID: CGDirectDisplayID? = nil) {
+        guard let (_, space) = resolve(displayID) else { return }
+        space.toggleFocus(space.desktop)
         relayout()
     }
 
@@ -410,14 +549,14 @@ final class Controller: WindowTrackerDelegate {
     }
 
     func toggleFocus(window id: CGWindowID) {
-        guard let leaf = workspace.leaf(for: id) else { return }
-        workspace.toggleFocus(leaf)
+        guard let (_, space) = home(of: id), let leaf = space.leaf(for: id) else { return }
+        space.toggleFocus(leaf)
         relayout()
     }
 
     func rotateFocusedSplit() {
-        guard let id = tracker.focusedWindowID(), let leaf = workspace.leaf(for: id) else { return }
-        if workspace.rotateSplit(containing: leaf.id) { relayout() }
+        guard let id = tracker.focusedWindowID(), let (_, space) = home(of: id), let leaf = space.leaf(for: id) else { return }
+        if space.rotateSplit(containing: leaf.id) { relayout() }
     }
 
     func pullOutFocusedWindow() {
@@ -426,49 +565,49 @@ final class Controller: WindowTrackerDelegate {
     }
 
     func pullOut(_ id: CGWindowID) {
-        guard workspace.leaf(for: id) != nil else { return }
-        let area = ScreenGeometry.workArea
-        let size = CGSize(width: area.width * 0.55, height: area.height * 0.65)
-        let frame = CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
-        workspace.undock(id, frame: frame)
-        if layout.desktopRect == nil {
-            let desktop = workspace.desktop
-            workspace.navigate(to: workspace.readableView(for: desktop.id, screen: area, options: options) ?? desktop)
+        guard let (display, space) = home(of: id), space.leaf(for: id) != nil else { return }
+        let area = display.workArea
+        space.undock(id, frame: centered(size: nil, in: area))
+        if layouts[display.id]?.desktopRect == nil {
+            let desktop = space.desktop
+            space.navigate(to: space.readableView(for: desktop.id, screen: area, options: options) ?? desktop)
         }
         relayout()
         tracker.windows[id]?.focus()
     }
 
     func selectTab(_ id: CGWindowID) {
-        workspace.activate(id)
+        home(of: id)?.space.activate(id)
         relayout()
         tracker.windows[id]?.focus()
     }
 
-    func zoomToReadable(_ nodeID: Int) {
-        let screen = ScreenGeometry.workArea
-        guard let view = workspace.readableView(for: nodeID, screen: screen, options: options) else { return }
-        workspace.navigate(to: view)
+    func zoomToReadable(_ key: TileKey) {
+        guard let display = display(id: key.display), let space = spaces[key.display],
+              let view = space.readableView(for: key.node, screen: display.workArea, options: options) else { return }
+        space.navigate(to: view)
         relayout()
     }
 
-    func saveFrame() {
-        workspace.saveFrame(name: describe(workspace.camera))
+    func saveFrame(_ displayID: CGDirectDisplayID? = nil) {
+        guard let (_, space) = resolve(displayID) else { return }
+        space.saveFrame(name: describe(space.camera))
         onChange?()
     }
 
     func goToFrame(at index: Int) {
-        let frames = workspace.savedFrames
+        guard let (_, space) = resolve(nil) else { return }
+        let frames = space.savedFrames
         guard frames.indices.contains(index) else { return }
-        if workspace.goToFrame(id: frames[index].id) { relayout() }
+        if space.goToFrame(id: frames[index].id) { relayout() }
     }
 
-    func goToFrame(id: Int) {
-        if workspace.goToFrame(id: id) { relayout() }
+    func goToFrame(id: Int, on displayID: CGDirectDisplayID) {
+        if spaces[displayID]?.goToFrame(id: id) == true { relayout() }
     }
 
-    func removeFrame(id: Int) {
-        workspace.removeFrame(id: id)
+    func removeFrame(id: Int, on displayID: CGDirectDisplayID) {
+        spaces[displayID]?.removeFrame(id: id)
         onChange?()
     }
 
@@ -481,16 +620,21 @@ final class Controller: WindowTrackerDelegate {
     /// Puts every window somewhere visible so quitting never strands one off-screen.
     func restoreAll() {
         guard isRunning else { return }
-        var offset: CGFloat = 0
-        let area = ScreenGeometry.workArea
-        for id in workspace.managedWindows {
-            guard let window = tracker.windows[id] else { continue }
-            if let frame = workspace.floating[id] {
-                window.setFrame(frame)
-            } else if parked.contains(id) {
-                let size = actual[id]?.size ?? CGSize(width: area.width * 0.5, height: area.height * 0.6)
-                window.setFrame(CGRect(x: area.minX + 60 + offset, y: area.minY + 40 + offset, width: size.width, height: size.height))
-                offset += 28
+        for display in displays {
+            guard let space = spaces[display.id] else { continue }
+            var offset: CGFloat = 0
+            let area = display.workArea
+            for id in space.managedWindows {
+                guard let window = tracker.windows[id] else { continue }
+                if let frame = space.floating[id] {
+                    window.setFrame(frame)
+                } else if parked.contains(id) {
+                    let size = window.frame?.size ?? CGSize(width: area.width * 0.5, height: area.height * 0.6)
+                    let width = min(size.width, area.width - 80)
+                    let height = min(size.height, area.height - 80)
+                    window.setFrame(CGRect(x: area.minX + 40 + offset, y: area.minY + 30 + offset, width: width, height: height))
+                    offset += 28
+                }
             }
         }
         overlays.hideAll()
