@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds a release binary and wraps it in build/mwmtwisb.app.
-# A stable bundle id + signature keeps the Accessibility grant across rebuilds.
+# A stable bundle id + signing certificate keeps the Accessibility grant
+# across rebuilds (see setup-signing.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,5 +30,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - --identifier com.hmcphail.mwmtwisb "$APP"
+IDENTITY="mwmtwisb Local Signing"
+if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
+    codesign --force --sign "$IDENTITY" --identifier com.hmcphail.mwmtwisb "$APP"
+else
+    echo "warning: no \"$IDENTITY\" certificate (run scripts/setup-signing.sh); ad-hoc signing," \
+        "so macOS will ask for Accessibility again after this rebuild" >&2
+    codesign --force --sign - --identifier com.hmcphail.mwmtwisb "$APP"
+fi
 echo "Built $APP"
