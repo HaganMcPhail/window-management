@@ -1,6 +1,6 @@
 import AppKit
 import ApplicationServices
-import MWMCore
+import WindowManagementCore
 
 private final class ActionItem: NSMenuItem {
     private let handler: () -> Void
@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "mwmtwisb")
+        item.button?.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "window-management")
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -86,6 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ActionItem("Next Tab", key: "]") { s.groups.cycleFocusedGroup(by: 1) })
         menu.addItem(ActionItem("Next Tab", key: " ", modifiers: [.control, .option]) { s.groups.cycleFocusedGroup(by: 1) })
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Quit mwmtwisb", key: "q", modifiers: .command) { NSApp.terminate(nil) })
+        menu.addItem(ActionItem("Quit window-management", key: "q", modifiers: .command) { NSApp.terminate(nil) })
     }
 }

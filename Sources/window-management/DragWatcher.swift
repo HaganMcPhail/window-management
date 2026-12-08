@@ -1,5 +1,5 @@
 import AppKit
-import MWMCore
+import WindowManagementCore
 
 /// Watches title-bar drags: dropping a window on another window's title bar
 /// (or a tab bar) tabs them; dragging a tab's window away pulls it out.

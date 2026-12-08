@@ -1,6 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
-import MWMCore
+import WindowManagementCore
 
 /// ⌃⌥T: lists the other windows so one can be added as a tab of the focused
 /// window (or its group). Arrows choose, Return adds, Escape cancels.

@@ -17,7 +17,7 @@ final class HotKeys {
         let id = nextID
         nextID += 1
         var ref: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: OSType(0x4D574D54), id: id) // "MWMT"
+        let hotKeyID = EventHotKeyID(signature: OSType(0x574D414E), id: id) // "WMAN"
         guard RegisterEventHotKey(UInt32(keyCode), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr, let ref else {
             if countFailure { failures += 1 }
             return nil

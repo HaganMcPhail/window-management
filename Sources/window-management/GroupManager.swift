@@ -1,6 +1,6 @@
 import AppKit
 import ApplicationServices
-import MWMCore
+import WindowManagementCore
 
 /// Keeps tab groups' real windows stacked in one frame under a tab bar.
 @MainActor

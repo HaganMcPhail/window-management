@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import MWMCore
+import WindowManagementCore
 
 @Suite struct TabGroupTests {
     private let frame = CGRect(x: 100, y: 100, width: 800, height: 600)

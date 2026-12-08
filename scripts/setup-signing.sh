@@ -4,7 +4,7 @@
 # Ad-hoc signatures change with each build, which voids the grant.
 set -euo pipefail
 
-NAME="mwmtwisb Local Signing"
+NAME="window-management Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
 if security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; then

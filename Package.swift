@@ -2,23 +2,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "mwmtwisb",
+    name: "window-management",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "mwmtwisb", targets: ["mwmtwisb"]),
+        .executable(name: "window-management", targets: ["window-management"]),
     ],
     targets: [
-        .target(name: "MWMCore"),
+        .target(name: "WindowManagementCore"),
         .executableTarget(
-            name: "mwmtwisb",
-            dependencies: ["MWMCore"],
+            name: "window-management",
+            dependencies: ["WindowManagementCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
             ]
         ),
-        .testTarget(name: "MWMCoreTests", dependencies: ["MWMCore"]),
+        .testTarget(name: "WindowManagementCoreTests", dependencies: ["WindowManagementCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import MWMCore
+import WindowManagementCore
 
 /// Work areas from the real setup: wide monitor on the left, built-in in the
 /// middle, portrait monitor on the right (top-left-origin coordinates).

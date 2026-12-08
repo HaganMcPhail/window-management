@@ -1,6 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
-import MWMCore
+import WindowManagementCore
 
 /// Moves the focused window (or its whole tab group) for the global shortcuts.
 @MainActor
